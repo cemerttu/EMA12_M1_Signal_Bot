@@ -7,20 +7,24 @@ import os
 from datetime import datetime
 
 # ==========================================
-# BOT CONFIGURATION
+# CONFIGURATION
 # ==========================================
 
 SYMBOL = "EURUSD"
 TIMEFRAME = mt5.TIMEFRAME_M1
 
 EMA_PERIOD = 6
+
+# Binary-style expiry
 TRADE_DURATION_SEC = 60
-LOT_SIZE = 0.01
+
+# Virtual stake and payout
+STAKE = 10.00
+PAYOUT_PERCENT = 80
 
 STARTING_BALANCE = 1000.00
 
-# CSV results file
-CSV_FILE = "ema6_trade_results.csv"
+CSV_FILE = "ema6_binary_results.csv"
 
 
 # ==========================================
@@ -30,36 +34,25 @@ CSV_FILE = "ema6_trade_results.csv"
 CSV_COLUMNS = [
     "Trade_Number",
     "Entry_Time",
-    "Exit_Time",
+    "Expiry_Time",
     "Symbol",
     "Direction",
     "Entry_Price",
-    "Exit_Price",
-    "EMA_6",
-    "Lot_Size",
+    "Expiry_Price",
     "Duration_Seconds",
-    "Profit_Loss",
+    "Stake",
+    "Payout_Percent",
     "Result",
+    "Profit_Loss",
     "Balance"
 ]
 
 
 def initialize_csv():
 
-    file_exists = os.path.isfile(CSV_FILE)
+    if not os.path.exists(CSV_FILE) or os.path.getsize(CSV_FILE) == 0:
 
-    file_empty = (
-        not file_exists or os.path.getsize(CSV_FILE) == 0
-    )
-
-    if file_empty:
-
-        with open(
-            CSV_FILE,
-            "w",
-            newline="",
-            encoding="utf-8"
-        ) as file:
+        with open(CSV_FILE, "w", newline="", encoding="utf-8") as file:
 
             writer = csv.DictWriter(
                 file,
@@ -68,50 +61,44 @@ def initialize_csv():
 
             writer.writeheader()
 
-    print(f"CSV results file: {os.path.abspath(CSV_FILE)}")
+    print(f"CSV file: {os.path.abspath(CSV_FILE)}")
 
 
-def save_trade_to_csv(trade_data):
+def save_trade(record):
 
-    with open(
-        CSV_FILE,
-        "a",
-        newline="",
-        encoding="utf-8"
-    ) as file:
+    with open(CSV_FILE, "a", newline="", encoding="utf-8") as file:
 
         writer = csv.DictWriter(
             file,
             fieldnames=CSV_COLUMNS
         )
 
-        writer.writerow(trade_data)
-
+        writer.writerow(record)
         file.flush()
 
 
 # ==========================================
-# INITIALIZE MT5
+# MT5 INITIALIZATION
 # ==========================================
 
 def initialize_mt5():
 
     if not mt5.initialize():
 
-        print(f"MT5 failed: {mt5.last_error()}")
-        quit()
+        print("MT5 initialization failed:", mt5.last_error())
+        raise SystemExit
 
     if not mt5.symbol_select(SYMBOL, True):
 
-        print(f"Failed to select {SYMBOL}")
+        print("Symbol unavailable:", SYMBOL)
         mt5.shutdown()
-        quit()
+        raise SystemExit
 
     print("MT5 connected successfully.")
 
 
 # ==========================================
-# CALCULATE EMA 6
+# EMA 6 CALCULATION
 # ==========================================
 
 def get_ema6():
@@ -138,31 +125,36 @@ def get_ema6():
 
 
 # ==========================================
-# CALCULATE PAPER PROFIT / LOSS
+# BINARY-STYLE RESULT CALCULATION
 # ==========================================
 
-def calculate_pnl(
-    side,
-    entry_price,
-    exit_price,
-    lot_size
-):
-
-    units = lot_size * 100000
+def calculate_result(side, entry_price, expiry_price):
 
     if side == "BUY":
 
-        return (exit_price - entry_price) * units
+        if expiry_price > entry_price:
+            return "WIN"
+
+        elif expiry_price < entry_price:
+            return "LOSS"
+
+        else:
+            return "BREAKEVEN"
 
     elif side == "SELL":
 
-        return (entry_price - exit_price) * units
+        if expiry_price < entry_price:
+            return "WIN"
 
-    return 0.0
+        elif expiry_price > entry_price:
+            return "LOSS"
+
+        else:
+            return "BREAKEVEN"
 
 
 # ==========================================
-# MAIN PAPER TRADING BOT
+# PAPER TRADING BOT
 # ==========================================
 
 def run_paper():
@@ -176,19 +168,22 @@ def run_paper():
 
     trade_count = 0
 
+    wins = 0
+    losses = 0
+    breakevens = 0
+
     print("\n======================================")
-    print("       EMA 6 PAPER TRADING BOT")
+    print("       EMA 6 BINARY-STYLE BOT")
     print("======================================")
-    print(f"Symbol: {SYMBOL}")
+    print("Symbol:", SYMBOL)
     print("Timeframe: M1")
-    print(f"EMA Period: {EMA_PERIOD}")
-    print(f"Duration: {TRADE_DURATION_SEC} seconds")
-    print(f"Lot Size: {LOT_SIZE}")
-    print(f"Starting Balance: ${balance:.2f}")
+    print("EMA:", EMA_PERIOD)
+    print("Duration:", TRADE_DURATION_SEC, "seconds")
+    print("Virtual Stake: $", STAKE)
+    print("Payout:", PAYOUT_PERCENT, "%")
     print("Take Profit: DISABLED")
     print("Stop Loss: DISABLED")
-    print("Exit: DURATION EXPIRY ONLY")
-    print(f"CSV: {CSV_FILE}")
+    print("Exit: EXPIRY ONLY")
     print("======================================\n")
 
     try:
@@ -203,61 +198,70 @@ def run_paper():
                 continue
 
             # ==================================
-            # CHECK ACTIVE TRADE
+            # CHECK EXPIRY
             # ==================================
 
             if active_trade is not None:
 
-                elapsed_time = (
-                    time.time() -
-                    active_trade["open_time"]
+                elapsed = (
+                    time.time() - active_trade["open_time"]
                 )
 
-                remaining_time = max(
+                remaining = max(
                     0,
-                    TRADE_DURATION_SEC - elapsed_time
+                    TRADE_DURATION_SEC - elapsed
                 )
 
-                # Close ONLY when duration expires
-                if elapsed_time >= TRADE_DURATION_SEC:
+                if elapsed >= TRADE_DURATION_SEC:
 
+                    # Use executable closing-side quote
                     if active_trade["side"] == "BUY":
+                        expiry_price = tick.bid
+                    else:
+                        expiry_price = tick.ask
 
-                        exit_price = tick.bid
+                    expiry_time = datetime.now()
+
+                    result = calculate_result(
+                        active_trade["side"],
+                        active_trade["entry_price"],
+                        expiry_price
+                    )
+
+                    # ==================================
+                    # CALCULATE FIXED PAYOUT
+                    # ==================================
+
+                    if result == "WIN":
+
+                        profit_loss = STAKE * (
+                            PAYOUT_PERCENT / 100
+                        )
+
+                        balance += profit_loss
+                        wins += 1
+
+                    elif result == "LOSS":
+
+                        profit_loss = -STAKE
+
+                        balance += profit_loss
+                        losses += 1
 
                     else:
 
-                        exit_price = tick.ask
-
-                    exit_time = datetime.now()
-
-                    actual_duration = elapsed_time
-
-                    pnl = calculate_pnl(
-                        active_trade["side"],
-                        active_trade["entry_price"],
-                        exit_price,
-                        LOT_SIZE
-                    )
-
-                    balance += pnl
+                        profit_loss = 0.00
+                        breakevens += 1
 
                     trade_count += 1
 
-                    if pnl > 0:
-                        result = "WIN"
-
-                    elif pnl < 0:
-                        result = "LOSS"
-
-                    else:
-                        result = "BREAKEVEN"
+                    actual_duration = elapsed
 
                     # ==================================
-                    # PREPARE CSV RECORD
+                    # CSV RECORD
                     # ==================================
 
-                    trade_record = {
+                    record = {
 
                         "Trade_Number": trade_count,
 
@@ -265,7 +269,7 @@ def run_paper():
                             "entry_datetime"
                         ].strftime("%Y-%m-%d %H:%M:%S"),
 
-                        "Exit_Time": exit_time.strftime(
+                        "Expiry_Time": expiry_time.strftime(
                             "%Y-%m-%d %H:%M:%S"
                         ),
 
@@ -277,78 +281,51 @@ def run_paper():
                             active_trade["entry_price"], 5
                         ),
 
-                        "Exit_Price": round(
-                            exit_price, 5
+                        "Expiry_Price": round(
+                            expiry_price, 5
                         ),
-
-                        "EMA_6": round(
-                            active_trade["ema6"], 5
-                        ),
-
-                        "Lot_Size": LOT_SIZE,
 
                         "Duration_Seconds": round(
                             actual_duration, 2
                         ),
 
-                        "Profit_Loss": round(pnl, 2),
+                        "Stake": STAKE,
+
+                        "Payout_Percent": PAYOUT_PERCENT,
 
                         "Result": result,
+
+                        "Profit_Loss": round(
+                            profit_loss, 2
+                        ),
 
                         "Balance": round(balance, 2)
                     }
 
-                    # ==================================
-                    # SAVE RESULT TO CSV
-                    # ==================================
-
-                    try:
-
-                        save_trade_to_csv(trade_record)
-
-                        csv_status = "SAVED"
-
-                    except Exception as error:
-
-                        csv_status = "SAVE FAILED"
-
-                        print(
-                            f"CSV ERROR: {error}"
-                        )
+                    save_trade(record)
 
                     # ==================================
-                    # DISPLAY CLOSED TRADE
+                    # DISPLAY RESULT
                     # ==================================
 
                     print("\n--------------------------------------")
+                    print("TRADE CLOSED:", trade_count)
+                    print("Direction:", active_trade["side"])
                     print(
-                        f"PAPER CLOSE #{trade_count}"
+                        "Entry Price:",
+                        f"{active_trade['entry_price']:.5f}"
                     )
-
                     print(
-                        f"Direction: {active_trade['side']}"
+                        "Expiry Price:",
+                        f"{expiry_price:.5f}"
                     )
-
                     print(
-                        f"Entry: {active_trade['entry_price']:.5f}"
+                        "Duration:",
+                        f"{actual_duration:.2f} seconds"
                     )
-
-                    print(
-                        f"Exit: {exit_price:.5f}"
-                    )
-
-                    print(
-                        f"Duration: {actual_duration:.2f} seconds"
-                    )
-
-                    print(f"Result: {result}")
-
-                    print(f"PnL: ${pnl:+.2f}")
-
+                    print("Result:", result)
+                    print(f"Profit/Loss: ${profit_loss:+.2f}")
                     print(f"Balance: ${balance:.2f}")
-
-                    print(f"CSV: {csv_status}")
-
                     print("--------------------------------------\n")
 
                     active_trade = None
@@ -357,17 +334,16 @@ def run_paper():
 
                     print(
                         f"\rACTIVE {active_trade['side']} | "
-                        f"Remaining: {remaining_time:.1f}s",
+                        f"Expiry in {remaining:.1f}s",
                         end="",
                         flush=True
                     )
 
                 time.sleep(0.5)
-
                 continue
 
             # ==================================
-            # CALCULATE EMA 6
+            # GET EMA
             # ==================================
 
             ema6 = get_ema6()
@@ -378,7 +354,7 @@ def run_paper():
                 continue
 
             # ==================================
-            # OPEN BUY TRADE
+            # OPEN BUY
             # ==================================
 
             if tick.bid > ema6:
@@ -391,20 +367,16 @@ def run_paper():
 
                     "open_time": time.time(),
 
-                    "entry_datetime": datetime.now(),
-
-                    "ema6": ema6
+                    "entry_datetime": datetime.now()
                 }
 
                 print(
                     f"\n[{datetime.now().strftime('%H:%M:%S')}] "
-                    f"PAPER BUY | "
-                    f"Entry: {tick.ask:.5f} | "
-                    f"EMA 6: {ema6:.5f}"
+                    f"BUY OPEN | Entry: {tick.ask:.5f}"
                 )
 
             # ==================================
-            # OPEN SELL TRADE
+            # OPEN SELL
             # ==================================
 
             elif tick.bid < ema6:
@@ -417,33 +389,27 @@ def run_paper():
 
                     "open_time": time.time(),
 
-                    "entry_datetime": datetime.now(),
-
-                    "ema6": ema6
+                    "entry_datetime": datetime.now()
                 }
 
                 print(
                     f"\n[{datetime.now().strftime('%H:%M:%S')}] "
-                    f"PAPER SELL | "
-                    f"Entry: {tick.bid:.5f} | "
-                    f"EMA 6: {ema6:.5f}"
+                    f"SELL OPEN | Entry: {tick.bid:.5f}"
                 )
 
             time.sleep(0.5)
 
     except KeyboardInterrupt:
 
-        print("\n\n======================================")
-        print("BOT STOPPED")
-        print("======================================")
+        print("\nBOT STOPPED")
 
-        print(f"Completed Trades: {trade_count}")
+        print("Completed Trades:", trade_count)
+        print("Wins:", wins)
+        print("Losses:", losses)
+        print("Breakevens:", breakevens)
+        print(f"Final Balance: ${balance:.2f}")
 
-        print(
-            f"Final Paper Balance: ${balance:.2f}"
-        )
-
-        print(f"Results saved in: {CSV_FILE}")
+        print("CSV:", os.path.abspath(CSV_FILE))
 
     finally:
 
