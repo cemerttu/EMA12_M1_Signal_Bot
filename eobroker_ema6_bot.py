@@ -38,10 +38,10 @@ import requests
 
 SYMBOL = "EURUSD"
 EMA_PERIOD = 6
-TRADE_DURATION_SEC = 60
+TRADE_DURATION_SEC = 15
 
 STAKE = 10.00
-PAYOUT_PERCENT = 80.0
+PAYOUT_PERCENT = 70.0
 STARTING_BALANCE = 1000.00
 
 POLL_SECONDS = 1.0
@@ -59,7 +59,7 @@ SWISSQUOTE_URL = (
     "https://forex-data-feed.swissquote.com/"
     "public-quotes/bboquotes/instrument/EUR/USD"
 )
-SPREAD_PROFILE = "elite"
+SPREAD_PROFILE = "standard"
 
 DEFAULT_CSV_FILE = "ema6_three_mode_results2027.csv"
 
@@ -67,6 +67,9 @@ DEFAULT_CSV_FILE = "ema6_three_mode_results2027.csv"
 BROKEN_EMA_ALPHA = 1.0 / EMA_PERIOD
 BROKEN_SKIP_BARS = 2
 BROKEN_LAG_BARS = 6
+
+# Anti-momentum spike-fader threshold for broken mode (price units)
+BROKEN_SPIKE_MIN_MOVE = 0.00015
 
 HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 EMA6-Paper-Testing-Bot/1.0"
@@ -229,7 +232,8 @@ def get_signal(mode, bid, closes):
 
     NORMAL:   BUY above EMA; SELL below EMA.
     REVERSED: SELL above EMA; BUY below EMA.
-    BROKEN:   Uses deliberately flawed/stale EMA and reverses its comparison.
+    BROKEN:   Anti-momentum spike-fader: fades a strong 1-minute move
+              only when price is also on the expected side of the EMA.
     """
     if mode == "broken":
         ema_value = broken_ema(closes[-30:])
@@ -255,11 +259,13 @@ def get_signal(mode, bid, closes):
             return "BUY", ema_value
 
     elif mode == "broken":
-        # Invert the comparison using the deliberately incorrect EMA.
-        if below:
-            return "BUY", ema_value
-        if above:
+        if len(closes) < 2:
+            return None, ema_value
+        last_move = closes[-1] - closes[-2]
+        if above and last_move > BROKEN_SPIKE_MIN_MOVE:
             return "SELL", ema_value
+        if below and last_move < -BROKEN_SPIKE_MIN_MOVE:
+            return "BUY", ema_value
 
     return None, ema_value
 
